@@ -33,7 +33,7 @@ ros2 interface show object_interfaces/msg/ObjectArray
 | `confidence` | `float32` | 当前帧检测置信度，范围 [0, 1] |
 | `position` | `geometry_msgs/Point` | 表面采样中心经三维滤波后的位置，单位 m |
 
-采样区为 RGB 检测框中央区域，宽、高各占原框的 10%。
+采样区为 RGB 检测框中央区域，宽、高各占原框的 50%，面积占整框的 1/4（25%）。
 通过原始深度到 RGB 的标定映射选出有效深度点，计算其 XYZ 均值，
 再经三维卡尔曼滤波得到 `position`；该位置表示可见表面采样中心，不是物品几何中心。
 

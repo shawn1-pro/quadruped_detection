@@ -11,6 +11,6 @@ uint32 track_id
 # 当前帧的检测置信度，范围 [0, 1]。
 float32 confidence
 
-# RGB 框中央宽、高各 10% 区域对应有效深度 XYZ 的均值，经三维滤波。
+# RGB 框中央面积占 1/4、宽高各占 50% 的区域内有效深度 XYZ 均值，经三维滤波。
 # 单位 m；原点为原深度光心，X 向右、Y 向下、Z 向前。
 geometry_msgs/Point position

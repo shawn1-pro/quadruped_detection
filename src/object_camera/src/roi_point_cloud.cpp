@@ -166,8 +166,8 @@ std::vector<std::optional<cv::Point3d>> RoiPointCloud::estimate_centers(
         const auto& box = detections[index].bbox;
         const double center_x = box.x + 0.5 * box.width;
         const double center_y = box.y + 0.5 * box.height;
-        const double half_width = 0.05 * box.width;
-        const double half_height = 0.05 * box.height;
+        const double half_width = 0.25 * box.width;
+        const double half_height = 0.25 * box.height;
         // 像素边界向外取整；比例来自原检测框，不随深度空洞改变。
         const int left = std::clamp(
             static_cast<int>(std::floor(center_x - half_width)), 0, width);
