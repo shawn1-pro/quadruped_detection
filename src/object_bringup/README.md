@@ -42,6 +42,13 @@ debug 入口需要桌面显示会话，无显示会话时主节点会停用窗�
 默认 CUDA 设备为 0，置信度为 0.25；CUDA 运行依赖需预先满足。
 显式设置 `enable_visualization` 可以覆盖对应入口的窗口默认值。
 
+如果 CUDA/cuDNN 位于 Conda 环境中，先激活该环境，再加载工作空间环境并启动。
+两个入口都会通过 `object_camera` 自动读取 `CONDA_PREFIX`，
+把所需 NVIDIA 动态库目录追加到识别进程的 `LD_LIBRARY_PATH`，不必手动 export。
+可使用 `cuda_env_prefix` 显式指定环境；空值使用系统运行库，CPU 模式跳过该处理。
+此功能复用现有库，不安装软件，也不改变 ROS 的 Python 环境。
+支持的目录布局和运行库版本见 `object_camera/README.md`。
+
 查看参数和默认值：
 
 ```bash

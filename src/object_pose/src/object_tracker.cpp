@@ -20,20 +20,38 @@ double wrap_yaw(double angle_rad)
     return angle_rad - kHalfPi * std::floor((angle_rad + kHalfPi / 2.0) / kHalfPi);
 }
 
+double intersection_over_union(const BoundingBox& first, const BoundingBox& second)
+{
+    const double left_px = std::max(first.x_px, second.x_px);
+    const double top_px = std::max(first.y_px, second.y_px);
+    const double right_px = std::min(
+        first.x_px + first.width_px, second.x_px + second.width_px);
+    const double bottom_px = std::min(
+        first.y_px + first.height_px, second.y_px + second.height_px);
+    const double intersection_px2 =
+        std::max(0.0, right_px - left_px) * std::max(0.0, bottom_px - top_px);
+    const double union_px2 = first.width_px * first.height_px +
+        second.width_px * second.height_px - intersection_px2;
+    return intersection_px2 / union_px2;
+}
+
 }
 
 ObjectTracker::ObjectTracker(const TrackerOptions& options) : options_(options)
 {
-    const std::array<double, 5> positive_options{
+    const std::array<double, 4> positive_options{
         options.measurement_stddev_m,
         options.acceleration_stddev_m_s2,
-        options.association_distance_m,
         options.missed_timeout_s,
         options.yaw_smoothing_time_s};
     for (const double value : positive_options) {
         if (!std::isfinite(value) || value <= 0.0) {
             throw std::invalid_argument("跟踪参数必须是有限正数。");
         }
+    }
+    if (!std::isfinite(options.association_iou_threshold) ||
+        options.association_iou_threshold <= 0.0 || options.association_iou_threshold > 1.0) {
+        throw std::invalid_argument("检测框关联 IoU 门限必须位于 (0, 1]。");
     }
 }
 
@@ -42,21 +60,29 @@ void ObjectTracker::validate_observations(
 {
     std::array<std::size_t, 4> class_counts{};
     for (const auto& observation : observations) {
+        const auto& box = observation.bbox;
+        const bool invalid_box = !std::isfinite(box.x_px) || !std::isfinite(box.y_px) ||
+            !std::isfinite(box.width_px) || !std::isfinite(box.height_px) ||
+            box.width_px <= 0.0 || box.height_px <= 0.0;
+        const bool invalid_position = observation.position_valid &&
+            (!observation.center_m.allFinite() || observation.center_m.z() <= 0.0 ||
+            (observation.yaw_valid && !std::isfinite(observation.yaw_rad)));
         if (observation.class_id >= class_counts.size() ||
             !std::isfinite(observation.confidence) || observation.confidence < 0.0F ||
-            observation.confidence > 1.0F || !observation.center_m.allFinite() ||
-            observation.center_m.z() <= 0.0 ||
-            (observation.yaw_valid && !std::isfinite(observation.yaw_rad))) {
-            throw std::invalid_argument("跟踪观测包含无效类别、置信度或位姿。");
+            observation.confidence > 1.0F || invalid_box || invalid_position) {
+            throw std::invalid_argument("跟踪观测包含无效类别、置信度、检测框或有效位姿。");
         }
         if (++class_counts[observation.class_id] > 2) {
-            throw std::invalid_argument("每类每帧最多支持两个有效观测。");
+            throw std::invalid_argument("每类每帧最多支持两个检测框观测。");
         }
     }
 }
 
 void ObjectTracker::predict(Track& track, double elapsed_s) const
 {
+    if (track.last_position_update_s < 0.0) {
+        return;
+    }
     Covariance transition = Covariance::Identity();
     transition.topRightCorner<3, 3>() = elapsed_s * Eigen::Matrix3d::Identity();
     Eigen::Matrix<double, 6, 3> acceleration;
@@ -69,11 +95,38 @@ void ObjectTracker::predict(Track& track, double elapsed_s) const
         variance * acceleration * acceleration.transpose();
 }
 
+void ObjectTracker::initialize_position(
+    Track& track,
+    const ObjectObservation& observation,
+    double timestamp_s) const
+{
+    track.state.setZero();
+    track.state.head<3>() = observation.center_m;
+    track.covariance.setIdentity();
+    track.covariance.topLeftCorner<3, 3>() *=
+        std::pow(options_.measurement_stddev_m, 2);
+    track.last_position_update_s = timestamp_s;
+    track.last_yaw_update_s = timestamp_s;
+    track.yaw_valid = observation.yaw_valid;
+    track.yaw_rad = observation.yaw_valid ? wrap_yaw(observation.yaw_rad) : 0.0;
+}
+
 void ObjectTracker::correct(
     Track& track,
     const ObjectObservation& observation,
     double timestamp_s)
 {
+    track.bbox = observation.bbox;
+    track.last_seen_s = timestamp_s;
+    if (!observation.position_valid) {
+        return;
+    }
+    // 框持续可见时保留身份；三维测量久缺后恢复，不沿用过时的速度。
+    if (track.last_position_update_s < 0.0 ||
+        timestamp_s - track.last_position_update_s > options_.missed_timeout_s) {
+        initialize_position(track, observation, timestamp_s);
+        return;
+    }
     const double variance = std::pow(options_.measurement_stddev_m, 2);
     const Eigen::Matrix3d innovation_covariance =
         track.covariance.topLeftCorner<3, 3>() + variance * Eigen::Matrix3d::Identity();
@@ -95,7 +148,7 @@ void ObjectTracker::correct(
         track.yaw_valid = true;
         track.last_yaw_update_s = timestamp_s;
     }
-    track.last_seen_s = timestamp_s;
+    track.last_position_update_s = timestamp_s;
 }
 
 ObjectTracker::Track ObjectTracker::make_track(
@@ -108,13 +161,11 @@ ObjectTracker::Track ObjectTracker::make_track(
     Track track;
     track.id = static_cast<std::uint32_t>(next_id_++);
     track.class_id = observation.class_id;
-    track.state.head<3>() = observation.center_m;
-    track.covariance.topLeftCorner<3, 3>() *=
-        std::pow(options_.measurement_stddev_m, 2);
+    track.bbox = observation.bbox;
     track.last_seen_s = timestamp_s;
-    track.last_yaw_update_s = timestamp_s;
-    track.yaw_valid = observation.yaw_valid;
-    track.yaw_rad = observation.yaw_valid ? wrap_yaw(observation.yaw_rad) : 0.0;
+    if (observation.position_valid) {
+        initialize_position(track, observation, timestamp_s);
+    }
     return track;
 }
 
@@ -122,7 +173,6 @@ std::vector<int> ObjectTracker::associate(
     const std::vector<ObjectObservation>& observations) const
 {
     std::vector<int> result(observations.size(), -1);
-    const double maximum_squared_distance = std::pow(options_.association_distance_m, 2);
     for (std::uint8_t class_id = 0; class_id < 4; ++class_id) {
         std::vector<std::size_t> indices;
         for (std::size_t index = 0; index < observations.size(); ++index) {
@@ -138,34 +188,34 @@ std::vector<int> ObjectTracker::associate(
         std::vector<int> best_assignment = assignment;
         std::vector<bool> used(tracks_.size(), false);
         int best_matches = -1;
-        double best_cost = std::numeric_limits<double>::infinity();
+        double best_overlap = -1.0;
         // 每类至多两个观测，枚举可直接求全局匹配，不引入额外求解库。
         const auto search = [&](const auto& self, std::size_t depth, int matches,
-                                double cost) -> void {
+                                double overlap_sum) -> void {
             if (depth == indices.size()) {
-                if (matches > best_matches || (matches == best_matches && cost < best_cost)) {
+                if (matches > best_matches ||
+                    (matches == best_matches && overlap_sum > best_overlap)) {
                     best_matches = matches;
-                    best_cost = cost;
+                    best_overlap = overlap_sum;
                     best_assignment = assignment;
                 }
                 return;
             }
             assignment[depth] = -1;
-            self(self, depth + 1, matches, cost);
+            self(self, depth + 1, matches, overlap_sum);
             for (std::size_t index = 0; index < tracks_.size(); ++index) {
                 const auto& track = tracks_[index];
-                if (used[index] || track.class_id != class_id || track.state.z() <= 0.0) {
+                if (used[index] || track.class_id != class_id) {
                     continue;
                 }
-                const double distance =
-                    (track.state.head<3>() - observations[indices[depth]].center_m)
-                    .squaredNorm();
-                if (distance > maximum_squared_distance) {
+                const double overlap = intersection_over_union(
+                    track.bbox, observations[indices[depth]].bbox);
+                if (overlap < options_.association_iou_threshold) {
                     continue;
                 }
                 used[index] = true;
                 assignment[depth] = static_cast<int>(index);
-                self(self, depth + 1, matches + 1, cost + distance);
+                self(self, depth + 1, matches + 1, overlap_sum + overlap);
                 used[index] = false;
             }
         };
@@ -211,8 +261,11 @@ std::vector<TrackedObject> ObjectTracker::update(
         }
         const auto& track = tracks_[track_index];
         ObjectObservation filtered = observation;
-        filtered.center_m = track.state.head<3>();
-        filtered.yaw_rad = observation.yaw_valid ? track.yaw_rad : 0.0;
+        if (observation.position_valid) {
+            filtered.center_m = track.state.head<3>();
+        }
+        filtered.yaw_valid = observation.position_valid && observation.yaw_valid;
+        filtered.yaw_rad = filtered.yaw_valid ? track.yaw_rad : 0.0;
         results.push_back({track.id, filtered});
     }
     previous_timestamp_s_ = timestamp_s;

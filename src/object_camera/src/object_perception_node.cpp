@@ -32,6 +32,11 @@ using Clock = std::chrono::steady_clock;
 using Detection = object_detector::Detection;
 using TrackedObject = object_pose::TrackedObject;
 
+double elapsed_ms(Clock::time_point started, Clock::time_point completed)
+{
+    return std::chrono::duration<double, std::milli>(completed - started).count();
+}
+
 std::vector<Detection> select_candidates(std::vector<Detection> detections)
 {
     std::stable_sort(detections.begin(), detections.end(), [](const auto& left, const auto& right) {
@@ -76,7 +81,7 @@ public:
         if (!std::isfinite(visualization_fps) || visualization_fps <= 0.0) {
             throw std::invalid_argument("visualization_max_fps 必须是有限正数。");
         }
-        render_interval_ = std::chrono::duration_cast<Clock::duration>(
+        display_interval_ = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / visualization_fps));
         const auto camera_prefix = declare_parameter<std::string>(
             "camera_topic_prefix", "/camera/camera");
@@ -122,12 +127,61 @@ public:
 
     cv::Mat take_visualization()
     {
+        const auto now = Clock::now();
+        if (now < next_display_time_) {
+            return {};
+        }
         std::lock_guard<std::mutex> lock(visualization_mutex_);
+        if (latest_visualization_.empty()) {
+            return {};
+        }
         cv::Mat image = std::move(latest_visualization_);
+        // 在窗口端限频，提前完成的结果先保留，避免在处理线程整帧跳过。
+        if (next_display_time_ == Clock::time_point{} ||
+            now - next_display_time_ >= display_interval_) {
+            next_display_time_ = now + display_interval_;
+        } else {
+            next_display_time_ += display_interval_;
+        }
         return image;
     }
 
+    void record_visualization_shown()
+    {
+        displayed_frames_.fetch_add(1, std::memory_order_relaxed);
+    }
+
 private:
+    struct PendingFrame
+    {
+        CameraFrame frame;
+        Clock::time_point submitted_at;
+    };
+
+    struct FrameTimings
+    {
+        double detection_ms{0.0};
+        double point_cloud_ms{0.0};
+        double fitting_ms{0.0};
+        double tracking_ms{0.0};
+        double publishing_ms{0.0};
+        double drawing_ms{0.0};
+        double queue_wait_ms{0.0};
+        double pipeline_ms{0.0};
+
+        void add(const FrameTimings& frame)
+        {
+            detection_ms += frame.detection_ms;
+            point_cloud_ms += frame.point_cloud_ms;
+            fitting_ms += frame.fitting_ms;
+            tracking_ms += frame.tracking_ms;
+            publishing_ms += frame.publishing_ms;
+            drawing_ms += frame.drawing_ms;
+            queue_wait_ms += frame.queue_wait_ms;
+            pipeline_ms += frame.pipeline_ms;
+        }
+    };
+
     object_pose::PoseEstimatorOptions pose_options()
     {
         object_pose::PoseEstimatorOptions options;
@@ -164,8 +218,8 @@ private:
             "tracking.measurement_stddev_m", options.measurement_stddev_m);
         options.acceleration_stddev_m_s2 = declare_parameter<double>(
             "tracking.acceleration_stddev_m_s2", options.acceleration_stddev_m_s2);
-        options.association_distance_m = declare_parameter<double>(
-            "tracking.association_distance_m", options.association_distance_m);
+        options.association_iou_threshold = declare_parameter<double>(
+            "tracking.association_iou_threshold", options.association_iou_threshold);
         options.missed_timeout_s = declare_parameter<double>(
             "tracking.missed_timeout_s", options.missed_timeout_s);
         options.yaw_smoothing_time_s = declare_parameter<double>(
@@ -184,27 +238,40 @@ private:
             if (pending_frame_) {
                 ++replaced_frames_;
             }
-            pending_frame_ = std::move(frame);
+            pending_frame_ = PendingFrame{std::move(frame), Clock::now()};
         }
         frame_condition_.notify_one();
     }
 
     std::vector<object_pose::ObjectObservation> estimate_observations(
         const CameraFrame& frame,
-        const std::vector<Detection>& detections) const
+        const std::vector<Detection>& detections,
+        FrameTimings& timings) const
     {
+        const auto started = Clock::now();
         const auto clouds = roi_point_cloud_.extract(frame, detections);
+        const auto cloud_completed = Clock::now();
+        timings.point_cloud_ms = elapsed_ms(started, cloud_completed);
         std::vector<object_pose::ObjectObservation> observations;
+        observations.reserve(detections.size());
+        // 深度无效时仍交给二维跟踪，ID 不随位姿失败而消失。
         for (std::size_t index = 0; index < detections.size(); ++index) {
             const auto pose = pose_estimator_->estimate(clouds[index]);
-            if (!pose.position_valid) {
-                continue;
-            }
             const auto& detection = detections[index];
-            observations.push_back({
-                detection.class_id, detection.confidence, pose.center_m,
-                pose.yaw_rad, pose.yaw_valid, index});
+            object_pose::ObjectObservation observation;
+            observation.class_id = detection.class_id;
+            observation.confidence = detection.confidence;
+            observation.bbox = {
+                detection.bbox.x, detection.bbox.y,
+                detection.bbox.width, detection.bbox.height};
+            observation.center_m = pose.center_m;
+            observation.position_valid = pose.position_valid;
+            observation.yaw_rad = pose.yaw_rad;
+            observation.yaw_valid = pose.yaw_valid;
+            observation.detection_index = index;
+            observations.push_back(std::move(observation));
         }
+        timings.fitting_ms = elapsed_ms(cloud_completed, Clock::now());
         return observations;
     }
 
@@ -217,6 +284,10 @@ private:
         message.objects.reserve(tracked_objects.size());
         for (const auto& tracked : tracked_objects) {
             const auto& observation = tracked.observation;
+            // 电控消息没有位置有效标志，只发布本帧有效位置。
+            if (!observation.position_valid) {
+                continue;
+            }
             object_interfaces::msg::Object object;
             object.class_id = observation.class_id;
             object.track_id = tracked.track_id;
@@ -242,11 +313,9 @@ private:
         const std::vector<TrackedObject>& tracked_objects,
         const object_visualization::FrameStatistics& statistics)
     {
-        const auto now = Clock::now();
-        if (!visualization_enabled() || now < next_render_time_) {
+        if (!visualization_enabled()) {
             return;
         }
-        next_render_time_ = now + render_interval_;
         std::vector<object_visualization::DisplayObject> displayed(detections.size());
         for (std::size_t index = 0; index < detections.size(); ++index) {
             displayed[index].class_id = detections[index].class_id;
@@ -260,7 +329,7 @@ private:
             object.center_m = cv::Point3d(
                 observation.center_m.x(), observation.center_m.y(), observation.center_m.z());
             object.yaw_rad = observation.yaw_rad;
-            object.position_valid = true;
+            object.position_valid = observation.position_valid;
             object.yaw_valid = observation.yaw_valid;
         }
         try {
@@ -273,49 +342,101 @@ private:
         }
     }
 
-    void process_frame(const CameraFrame& frame)
+    void record_statistics(
+        const FrameTimings& timings,
+        std::size_t detection_count,
+        std::size_t valid_count)
+    {
+        accumulated_timings_.add(timings);
+        ++completed_frames_;
+        const auto completed = Clock::now();
+        const double elapsed_s = std::chrono::duration<double>(completed - fps_epoch_).count();
+        if (elapsed_s < 1.0) {
+            return;
+        }
+
+        const auto received = receiver_->statistics();
+        const auto displayed_frames = displayed_frames_.load(std::memory_order_relaxed);
+        processed_fps_ = completed_frames_ / elapsed_s;
+        RCLCPP_INFO(
+            get_logger(),
+            "帧率 RGB %.1f / 深度 %.1f / 配对 %.1f / 接入 %.1f / 处理 %.1f FPS，"
+            "窗口提交 %.1f FPS，"
+            "替换待处理帧 %llu，检测框 %zu，有效目标 %zu。",
+            (received.color_frames - previous_camera_statistics_.color_frames) / elapsed_s,
+            (received.depth_frames - previous_camera_statistics_.depth_frames) / elapsed_s,
+            (received.synchronized_pairs - previous_camera_statistics_.synchronized_pairs) /
+                elapsed_s,
+            (received.accepted_pairs - previous_camera_statistics_.accepted_pairs) / elapsed_s,
+            processed_fps_,
+            (displayed_frames - previous_displayed_frames_) / elapsed_s,
+            static_cast<unsigned long long>(replaced_frames_.load()),
+            detection_count, valid_count);
+        const double frames = static_cast<double>(completed_frames_);
+        RCLCPP_INFO(
+            get_logger(),
+            "阶段均值(ms)：检测 %.2f，点云 %.2f，拟合 %.2f，跟踪 %.2f，发布 %.2f，"
+            "绘图 %.2f，队列等待 %.2f，处理 %.2f。",
+            accumulated_timings_.detection_ms / frames,
+            accumulated_timings_.point_cloud_ms / frames,
+            accumulated_timings_.fitting_ms / frames,
+            accumulated_timings_.tracking_ms / frames,
+            accumulated_timings_.publishing_ms / frames,
+            accumulated_timings_.drawing_ms / frames,
+            accumulated_timings_.queue_wait_ms / frames,
+            accumulated_timings_.pipeline_ms / frames);
+        accumulated_timings_ = {};
+        previous_camera_statistics_ = received;
+        previous_displayed_frames_ = displayed_frames;
+        completed_frames_ = 0;
+        fps_epoch_ = completed;
+    }
+
+    void process_frame(const PendingFrame& pending)
     {
         const auto started = Clock::now();
+        const auto& frame = pending.frame;
+        FrameTimings timings;
+        timings.queue_wait_ms = elapsed_ms(pending.submitted_at, started);
         const auto color = cv_bridge::toCvShare(frame.color, sensor_msgs::image_encodings::BGR8);
         const auto detections = select_candidates(detector_->detect(color->image));
-        const auto observations = estimate_observations(frame, detections);
+        timings.detection_ms = elapsed_ms(started, Clock::now());
+        const auto observations = estimate_observations(frame, detections, timings);
+        const auto tracking_started = Clock::now();
         const auto tracked = tracker_->update(
             rclcpp::Time(frame.color->header.stamp).seconds(), observations);
+        const auto tracking_completed = Clock::now();
+        timings.tracking_ms = elapsed_ms(tracking_started, tracking_completed);
         publish_objects(frame, tracked);
         const auto completed = Clock::now();
-        const double processing_ms =
-            std::chrono::duration<double, std::milli>(completed - started).count();
-        ++completed_frames_;
-        const double elapsed_s = std::chrono::duration<double>(completed - fps_epoch_).count();
-        if (elapsed_s >= 1.0) {
-            processed_fps_ = completed_frames_ / elapsed_s;
-            RCLCPP_INFO(
-                get_logger(), "实际处理 %.1f FPS，本帧 %.1f ms，有效目标 %zu，替换待处理帧 %llu。",
-                processed_fps_, processing_ms, tracked.size(),
-                static_cast<unsigned long long>(replaced_frames_.load()));
-            completed_frames_ = 0;
-            fps_epoch_ = completed;
-        }
+        timings.publishing_ms = elapsed_ms(tracking_completed, completed);
+        timings.pipeline_ms = elapsed_ms(started, completed);
         render_result(color->image, detections, tracked,
-            {processed_fps_, processing_ms, replaced_frames_.load()});
+            {processed_fps_, timings.pipeline_ms, replaced_frames_.load()});
+        timings.drawing_ms = elapsed_ms(completed, Clock::now());
+        const auto valid_count = static_cast<std::size_t>(std::count_if(
+            tracked.begin(), tracked.end(), [](const auto& object) {
+                return object.observation.position_valid;
+            }));
+        record_statistics(timings, detections.size(), valid_count);
     }
 
     void process_frames()
     {
         fps_epoch_ = Clock::now();
         while (true) {
-            CameraFrame frame;
+            PendingFrame pending;
             {
                 std::unique_lock<std::mutex> lock(frame_mutex_);
                 frame_condition_.wait(lock, [this]() { return stopping_ || pending_frame_; });
                 if (stopping_) {
                     return;
                 }
-                frame = std::move(*pending_frame_);
+                pending = std::move(*pending_frame_);
                 pending_frame_.reset();
             }
             try {
-                process_frame(frame);
+                process_frame(pending);
             } catch (const std::exception& error) {
                 RCLCPP_ERROR_THROTTLE(
                     get_logger(), *get_clock(), 3000, "本帧处理失败：%s", error.what());
@@ -331,17 +452,21 @@ private:
     std::unique_ptr<CameraReceiver> receiver_;
     std::mutex frame_mutex_;
     std::condition_variable frame_condition_;
-    std::optional<CameraFrame> pending_frame_;
+    std::optional<PendingFrame> pending_frame_;
     bool stopping_{false};
     std::atomic<std::uint64_t> replaced_frames_{0};
     std::atomic<bool> visualization_enabled_{true};
+    std::atomic<std::uint64_t> displayed_frames_{0};
     std::mutex visualization_mutex_;
     cv::Mat latest_visualization_;
-    Clock::time_point next_render_time_{};
-    Clock::duration render_interval_{};
+    Clock::time_point next_display_time_{};
+    Clock::duration display_interval_{};
     Clock::time_point fps_epoch_{};
     std::uint64_t completed_frames_{0};
     double processed_fps_{0.0};
+    CameraStatistics previous_camera_statistics_;
+    std::uint64_t previous_displayed_frames_{0};
+    FrameTimings accumulated_timings_;
     std::thread worker_;
 };
 
@@ -364,9 +489,12 @@ int main(int argc, char* argv[])
             executor.spin_some(std::chrono::milliseconds(2));
             if (node->visualization_enabled()) {
                 try {
-                    if (!visualizer.show(node->take_visualization())) {
+                    const auto image = node->take_visualization();
+                    if (!visualizer.show(image)) {
                         node->disable_visualization();
                         RCLCPP_INFO(node->get_logger(), "窗口已关闭，识别继续运行。");
+                    } else if (!image.empty()) {
+                        node->record_visualization_shown();
                     }
                 } catch (const cv::Exception& error) {
                     node->disable_visualization();

@@ -38,10 +38,13 @@ CameraReceiver::CameraReceiver(
         [this](Extrinsics::ConstSharedPtr extrinsics) {
             depth_to_color_ = std::move(extrinsics);
         });
+    const auto image_qos = rclcpp::QoS(rclcpp::KeepLast(5)).reliable();
     color_subscription_.subscribe(
-        &node_, prefix + "/color/image_raw", sensor_qos.get_rmw_qos_profile());
+        &node_, prefix + "/color/image_raw", image_qos.get_rmw_qos_profile());
     depth_subscription_.subscribe(
-        &node_, prefix + "/depth/image_rect_raw", sensor_qos.get_rmw_qos_profile());
+        &node_, prefix + "/depth/image_rect_raw", image_qos.get_rmw_qos_profile());
+    color_subscription_.registerCallback(&CameraReceiver::count_color_frame, this);
+    depth_subscription_.registerCallback(&CameraReceiver::count_depth_frame, this);
     synchronizer_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(
         SyncPolicy(5), color_subscription_, depth_subscription_);
     synchronizer_->setMaxIntervalDuration(
@@ -49,8 +52,28 @@ CameraReceiver::CameraReceiver(
     synchronizer_->registerCallback(&CameraReceiver::receive_pair, this);
 }
 
+void CameraReceiver::count_color_frame(const Image::ConstSharedPtr&)
+{
+    color_frames_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CameraReceiver::count_depth_frame(const Image::ConstSharedPtr&)
+{
+    depth_frames_.fetch_add(1, std::memory_order_relaxed);
+}
+
+CameraStatistics CameraReceiver::statistics() const
+{
+    return {
+        color_frames_.load(std::memory_order_relaxed),
+        depth_frames_.load(std::memory_order_relaxed),
+        synchronized_pairs_.load(std::memory_order_relaxed),
+        accepted_pairs_.load(std::memory_order_relaxed)};
+}
+
 void CameraReceiver::receive_pair(Image::ConstSharedPtr color, Image::ConstSharedPtr depth)
 {
+    synchronized_pairs_.fetch_add(1, std::memory_order_relaxed);
     if (!color_info_ || !depth_info_ || !depth_to_color_) {
         RCLCPP_WARN_THROTTLE(
             node_.get_logger(), *node_.get_clock(), 3000,
@@ -78,6 +101,7 @@ void CameraReceiver::receive_pair(Image::ConstSharedPtr color, Image::ConstShare
         return;
     }
     previous_color_stamp_ns_ = color_time.nanoseconds();
+    accepted_pairs_.fetch_add(1, std::memory_order_relaxed);
     callback_({std::move(color), std::move(depth), color_info_, depth_info_, depth_to_color_});
 }
 

@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include <opencv2/highgui.hpp>
+#include <opencv2/highgui/highgui_c.h>
 #include <opencv2/imgproc.hpp>
 
 namespace object_visualization
@@ -82,7 +83,8 @@ bool Visualizer::show(const cv::Mat& image)
     if (closed_) {
         return false;
     }
-    if (window_created_ && cv::getWindowProperty(window_name_, cv::WND_PROP_VISIBLE) < 1.0) {
+    // GTK3 不支持可见性属性，用窗口句柄区分关闭与后端不支持。
+    if (window_created_ && cvGetWindowHandle(window_name_.c_str()) == nullptr) {
         window_created_ = false;
         closed_ = true;
         return false;

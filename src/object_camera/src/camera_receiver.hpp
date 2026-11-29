@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -25,6 +26,14 @@ struct CameraFrame
     realsense2_camera_msgs::msg::Extrinsics::ConstSharedPtr depth_to_color;
 };
 
+struct CameraStatistics
+{
+    std::uint64_t color_frames{0};
+    std::uint64_t depth_frames{0};
+    std::uint64_t synchronized_pairs{0};
+    std::uint64_t accepted_pairs{0};
+};
+
 class CameraReceiver
 {
 public:
@@ -37,18 +46,27 @@ public:
         double maximum_stamp_difference_s,
         FrameCallback callback);
 
+    // 处理线程读取累计计数；只用于终端诊断，不参与配对和算法计算。
+    CameraStatistics statistics() const;
+
 private:
     using Image = sensor_msgs::msg::Image;
     using Info = sensor_msgs::msg::CameraInfo;
     using Extrinsics = realsense2_camera_msgs::msg::Extrinsics;
     using SyncPolicy = message_filters::sync_policies::ApproximateTime<Image, Image>;
 
+    void count_color_frame(const Image::ConstSharedPtr&);
+    void count_depth_frame(const Image::ConstSharedPtr&);
     void receive_pair(Image::ConstSharedPtr color, Image::ConstSharedPtr depth);
 
     rclcpp::Node& node_;
     FrameCallback callback_;
     double maximum_stamp_difference_s_;
     std::int64_t previous_color_stamp_ns_{-1};
+    std::atomic<std::uint64_t> color_frames_{0};
+    std::atomic<std::uint64_t> depth_frames_{0};
+    std::atomic<std::uint64_t> synchronized_pairs_{0};
+    std::atomic<std::uint64_t> accepted_pairs_{0};
     Info::ConstSharedPtr color_info_;
     Info::ConstSharedPtr depth_info_;
     Extrinsics::ConstSharedPtr depth_to_color_;
