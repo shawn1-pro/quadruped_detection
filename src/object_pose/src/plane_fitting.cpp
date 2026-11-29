@@ -135,6 +135,7 @@ std::optional<PlaneModel> refine_plane(
     }
     plane.centroid_m /= static_cast<double>(inlier_indices.size());
 
+    // 只拟合 XZ 协方差，保持竖直侧面法向的 Y 分量为零。
     Eigen::Matrix2d covariance = Eigen::Matrix2d::Zero();
     for (const auto point_index : inlier_indices)
     {
@@ -167,7 +168,11 @@ std::optional<PlaneModel> fit_consensus_plane(
     std::mt19937& random_engine)
 {
     const auto sampled_indices = sample_indices(remaining_indices, options.maximum_ransac_points);
-    const auto hypothesis = find_plane_hypothesis(points_m, sampled_indices, options, random_engine);
+    const auto hypothesis = find_plane_hypothesis(
+        points_m,
+        sampled_indices,
+        options,
+        random_engine);
     if (!hypothesis)
     {
         return std::nullopt;

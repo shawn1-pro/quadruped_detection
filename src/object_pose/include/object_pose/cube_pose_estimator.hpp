@@ -13,8 +13,8 @@ using PointCloud = std::vector<Eigen::Vector3d>;
 struct PoseEstimatorOptions
 {
     double plane_distance_threshold_m{0.008};
-    double face_extent_tolerance_m{0.03};
-    double center_consistency_tolerance_m{0.03};
+    double face_extent_tolerance_m{0.02};
+    double center_consistency_tolerance_m{0.02};
 
     // 两侧面法向偏离正交的允许量，默认 10 度；不是 yaw 的精度承诺。
     double adjacent_normal_tolerance_rad{0.17453292519943295};
@@ -31,6 +31,7 @@ struct CubePoseEstimate
     Eigen::Vector3d center_m{Eigen::Vector3d::Zero()};
 
     // 相机水平，绕 -Y 轴，以 +Z 为零、向左为正；范围 [-pi/4, pi/4)。
+    // 仅在 yaw_valid 为真时使用。
     double yaw_rad{0.0};
     bool position_valid{false};
     bool yaw_valid{false};

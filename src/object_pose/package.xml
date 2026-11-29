@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>object_pose</name>
+  <version>0.1.0</version>
+  <description>基于竖直侧面拟合的 20 cm 方块位姿估计库。</description>
+  <maintainer email="gys@localhost.localdomain">gys</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>eigen</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
