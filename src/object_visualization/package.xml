@@ -2,7 +2,7 @@
 <package format="3">
   <name>object_visualization</name>
   <version>0.1.0</version>
-  <description>进程内绘制检测、位姿和跟踪结果，并显示 OpenCV 窗口。</description>
+  <description>进程内绘制检测、表面中心位置和跟踪结果，并显示 OpenCV 窗口。</description>
   <maintainer email="gys@localhost.localdomain">gys</maintainer>
   <license>Proprietary</license>
 

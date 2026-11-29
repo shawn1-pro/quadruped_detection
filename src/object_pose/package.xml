@@ -2,7 +2,7 @@
 <package format="3">
   <name>object_pose</name>
   <version>0.1.0</version>
-  <description>基于竖直侧面拟合的 20 cm 方块位姿估计库。</description>
+  <description>基于检测框关联的物品跟踪与三维表面位置滤波库。</description>
   <maintainer email="gys@localhost.localdomain">gys</maintainer>
   <license>Proprietary</license>
 

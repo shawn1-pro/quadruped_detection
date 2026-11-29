@@ -1,7 +1,7 @@
 # object_bringup
 
 物品识别系统的启动包。普通入口默认关闭窗口，debug 入口默认开启窗口。
-两者复用 `object_camera` 的完整流程，都会启动 RealSense 相机、深度对齐和识别节点。
+两者复用 `object_camera` 的完整流程，都会启动 RealSense 相机和识别节点。
 算法与电控消息一致，调试入口只增加进程内绘制显示。
 
 ## 构建与启动
@@ -20,7 +20,7 @@ Zsh 使用 `source install/setup.zsh`，Bash 使用 `source install/setup.bash`�
 ros2 launch object_bringup bringup_launch.py
 ```
 
-debug 启动，显示检测框、类别、ID、xyz、yaw 和实际处理帧率：
+debug 启动，显示检测框、类别、ID、表面中心 xyz 和实际处理帧率：
 
 ```bash
 ros2 launch object_bringup debug_launch.py
@@ -29,6 +29,10 @@ ros2 launch object_bringup debug_launch.py
 两个入口择一运行；相机已被其他驱动进程占用时，应先停止该进程。
 关闭窗口、Q 或 Esc 只停用绘图，Ctrl+C 停止整个启动流程。
 debug 入口需要桌面显示会话，无显示会话时主节点会停用窗口。
+xyz 来自 RGB 检测框中央宽、高各 10% 区域的有效深度点均值，并经三维滤波。
+坐标使用原深度光学系，单位 m，X 向右、Y 向下、Z 向前。
+无有效采样点时只显示检测框和 ID，不发布该目标位置。
+消息结构已调整，电控接收端必须重新生成并编译接口。
 
 ## 参数
 

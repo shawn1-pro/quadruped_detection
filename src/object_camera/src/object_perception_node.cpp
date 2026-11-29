@@ -88,7 +88,6 @@ public:
         const double synchronization_s = declare_parameter<double>(
             "maximum_stamp_difference_s", 0.02);
 
-        pose_estimator_ = std::make_unique<object_pose::CubePoseEstimator>(pose_options());
         tracker_ = std::make_unique<object_pose::ObjectTracker>(tracker_options());
         detector_ = std::make_unique<object_detector::YoloDetector>(model_path, detector_options);
         objects_publisher_ = create_publisher<object_interfaces::msg::ObjectArray>(
@@ -161,8 +160,7 @@ private:
     struct FrameTimings
     {
         double detection_ms{0.0};
-        double point_cloud_ms{0.0};
-        double fitting_ms{0.0};
+        double depth_sampling_ms{0.0};
         double tracking_ms{0.0};
         double publishing_ms{0.0};
         double drawing_ms{0.0};
@@ -172,8 +170,7 @@ private:
         void add(const FrameTimings& frame)
         {
             detection_ms += frame.detection_ms;
-            point_cloud_ms += frame.point_cloud_ms;
-            fitting_ms += frame.fitting_ms;
+            depth_sampling_ms += frame.depth_sampling_ms;
             tracking_ms += frame.tracking_ms;
             publishing_ms += frame.publishing_ms;
             drawing_ms += frame.drawing_ms;
@@ -181,35 +178,6 @@ private:
             pipeline_ms += frame.pipeline_ms;
         }
     };
-
-    object_pose::PoseEstimatorOptions pose_options()
-    {
-        object_pose::PoseEstimatorOptions options;
-        options.plane_distance_threshold_m = declare_parameter<double>(
-            "pose.plane_distance_threshold_m", options.plane_distance_threshold_m);
-        options.face_extent_tolerance_m = declare_parameter<double>(
-            "pose.face_extent_tolerance_m", options.face_extent_tolerance_m);
-        options.center_consistency_tolerance_m = declare_parameter<double>(
-            "pose.center_consistency_tolerance_m", options.center_consistency_tolerance_m);
-        options.adjacent_normal_tolerance_rad = declare_parameter<double>(
-            "pose.adjacent_normal_tolerance_rad", options.adjacent_normal_tolerance_rad);
-        const auto point_count = [this](const std::string& name, std::size_t default_value) {
-            const int value = declare_parameter<int>(name, static_cast<int>(default_value));
-            if (value <= 0) {
-                throw std::invalid_argument(name + " 必须是正整数。");
-            }
-            return static_cast<std::size_t>(value);
-        };
-        options.minimum_plane_points = point_count(
-            "pose.minimum_plane_points", options.minimum_plane_points);
-        options.maximum_ransac_points = point_count(
-            "pose.maximum_ransac_points", options.maximum_ransac_points);
-        options.ransac_iterations = point_count(
-            "pose.ransac_iterations", options.ransac_iterations);
-        options.maximum_plane_candidates = point_count(
-            "pose.maximum_plane_candidates", options.maximum_plane_candidates);
-        return options;
-    }
 
     object_pose::TrackerOptions tracker_options()
     {
@@ -222,8 +190,6 @@ private:
             "tracking.association_iou_threshold", options.association_iou_threshold);
         options.missed_timeout_s = declare_parameter<double>(
             "tracking.missed_timeout_s", options.missed_timeout_s);
-        options.yaw_smoothing_time_s = declare_parameter<double>(
-            "tracking.yaw_smoothing_time_s", options.yaw_smoothing_time_s);
         return options;
     }
 
@@ -249,14 +215,11 @@ private:
         FrameTimings& timings) const
     {
         const auto started = Clock::now();
-        const auto clouds = roi_point_cloud_.extract(frame, detections);
-        const auto cloud_completed = Clock::now();
-        timings.point_cloud_ms = elapsed_ms(started, cloud_completed);
+        const auto centers = roi_point_cloud_.estimate_centers(frame, detections);
         std::vector<object_pose::ObjectObservation> observations;
         observations.reserve(detections.size());
-        // 深度无效时仍交给二维跟踪，ID 不随位姿失败而消失。
+        // 深度无效时仍交给二维跟踪，ID 不随坐标暂缺而消失。
         for (std::size_t index = 0; index < detections.size(); ++index) {
-            const auto pose = pose_estimator_->estimate(clouds[index]);
             const auto& detection = detections[index];
             object_pose::ObjectObservation observation;
             observation.class_id = detection.class_id;
@@ -264,14 +227,15 @@ private:
             observation.bbox = {
                 detection.bbox.x, detection.bbox.y,
                 detection.bbox.width, detection.bbox.height};
-            observation.center_m = pose.center_m;
-            observation.position_valid = pose.position_valid;
-            observation.yaw_rad = pose.yaw_rad;
-            observation.yaw_valid = pose.yaw_valid;
+            observation.position_valid = centers[index].has_value();
+            if (centers[index]) {
+                const auto& center = *centers[index];
+                observation.center_m = Eigen::Vector3d(center.x, center.y, center.z);
+            }
             observation.detection_index = index;
             observations.push_back(std::move(observation));
         }
-        timings.fitting_ms = elapsed_ms(cloud_completed, Clock::now());
+        timings.depth_sampling_ms = elapsed_ms(started, Clock::now());
         return observations;
     }
 
@@ -295,14 +259,11 @@ private:
             object.position.x = observation.center_m.x();
             object.position.y = observation.center_m.y();
             object.position.z = observation.center_m.z();
-            object.yaw = observation.yaw_rad;
-            object.yaw_valid = observation.yaw_valid;
             message.objects.push_back(std::move(object));
             RCLCPP_DEBUG(
-                get_logger(), "类别 %u，ID %u，位置 (%.3f, %.3f, %.3f) m，yaw 有效 %d。",
+                get_logger(), "类别 %u，ID %u，表面采样位置 (%.3f, %.3f, %.3f) m。",
                 static_cast<unsigned int>(observation.class_id), tracked.track_id,
-                observation.center_m.x(), observation.center_m.y(), observation.center_m.z(),
-                static_cast<int>(observation.yaw_valid));
+                observation.center_m.x(), observation.center_m.y(), observation.center_m.z());
         }
         objects_publisher_->publish(message);
     }
@@ -328,9 +289,7 @@ private:
             object.track_id = tracked.track_id;
             object.center_m = cv::Point3d(
                 observation.center_m.x(), observation.center_m.y(), observation.center_m.z());
-            object.yaw_rad = observation.yaw_rad;
             object.position_valid = observation.position_valid;
-            object.yaw_valid = observation.yaw_valid;
         }
         try {
             auto rendered = object_visualization::Visualizer::render(image, displayed, statistics);
@@ -375,11 +334,10 @@ private:
         const double frames = static_cast<double>(completed_frames_);
         RCLCPP_INFO(
             get_logger(),
-            "阶段均值(ms)：检测 %.2f，点云 %.2f，拟合 %.2f，跟踪 %.2f，发布 %.2f，"
+            "阶段均值(ms)：检测 %.2f，深度采样 %.2f，跟踪 %.2f，发布 %.2f，"
             "绘图 %.2f，队列等待 %.2f，处理 %.2f。",
             accumulated_timings_.detection_ms / frames,
-            accumulated_timings_.point_cloud_ms / frames,
-            accumulated_timings_.fitting_ms / frames,
+            accumulated_timings_.depth_sampling_ms / frames,
             accumulated_timings_.tracking_ms / frames,
             accumulated_timings_.publishing_ms / frames,
             accumulated_timings_.drawing_ms / frames,
@@ -446,7 +404,6 @@ private:
 
     RoiPointCloud roi_point_cloud_;
     std::unique_ptr<object_detector::YoloDetector> detector_;
-    std::unique_ptr<object_pose::CubePoseEstimator> pose_estimator_;
     std::unique_ptr<object_pose::ObjectTracker> tracker_;
     rclcpp::Publisher<object_interfaces::msg::ObjectArray>::SharedPtr objects_publisher_;
     std::unique_ptr<CameraReceiver> receiver_;

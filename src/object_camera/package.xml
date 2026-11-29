@@ -2,7 +2,7 @@
 <package format="3">
   <name>object_camera</name>
   <version>0.1.0</version>
-  <description>接入 RealSense 图像，串联检测、位姿、跟踪和进程内绘图。</description>
+  <description>接入 RealSense 图像，串联检测、表面深度采样、跟踪和进程内绘图。</description>
   <maintainer email="gys@localhost.localdomain">gys</maintainer>
   <license>Proprietary</license>
 

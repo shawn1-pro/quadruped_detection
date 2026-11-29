@@ -13,13 +13,6 @@ namespace object_pose
 namespace
 {
 
-constexpr double kHalfPi = 1.57079632679489661923;
-
-double wrap_yaw(double angle_rad)
-{
-    return angle_rad - kHalfPi * std::floor((angle_rad + kHalfPi / 2.0) / kHalfPi);
-}
-
 double intersection_over_union(const BoundingBox& first, const BoundingBox& second)
 {
     const double left_px = std::max(first.x_px, second.x_px);
@@ -39,11 +32,10 @@ double intersection_over_union(const BoundingBox& first, const BoundingBox& seco
 
 ObjectTracker::ObjectTracker(const TrackerOptions& options) : options_(options)
 {
-    const std::array<double, 4> positive_options{
+    const std::array<double, 3> positive_options{
         options.measurement_stddev_m,
         options.acceleration_stddev_m_s2,
-        options.missed_timeout_s,
-        options.yaw_smoothing_time_s};
+        options.missed_timeout_s};
     for (const double value : positive_options) {
         if (!std::isfinite(value) || value <= 0.0) {
             throw std::invalid_argument("跟踪参数必须是有限正数。");
@@ -65,12 +57,11 @@ void ObjectTracker::validate_observations(
             !std::isfinite(box.width_px) || !std::isfinite(box.height_px) ||
             box.width_px <= 0.0 || box.height_px <= 0.0;
         const bool invalid_position = observation.position_valid &&
-            (!observation.center_m.allFinite() || observation.center_m.z() <= 0.0 ||
-            (observation.yaw_valid && !std::isfinite(observation.yaw_rad)));
+            (!observation.center_m.allFinite() || observation.center_m.z() <= 0.0);
         if (observation.class_id >= class_counts.size() ||
             !std::isfinite(observation.confidence) || observation.confidence < 0.0F ||
             observation.confidence > 1.0F || invalid_box || invalid_position) {
-            throw std::invalid_argument("跟踪观测包含无效类别、置信度、检测框或有效位姿。");
+            throw std::invalid_argument("跟踪观测包含无效类别、置信度、检测框或有效位置。");
         }
         if (++class_counts[observation.class_id] > 2) {
             throw std::invalid_argument("每类每帧最多支持两个检测框观测。");
@@ -106,9 +97,6 @@ void ObjectTracker::initialize_position(
     track.covariance.topLeftCorner<3, 3>() *=
         std::pow(options_.measurement_stddev_m, 2);
     track.last_position_update_s = timestamp_s;
-    track.last_yaw_update_s = timestamp_s;
-    track.yaw_valid = observation.yaw_valid;
-    track.yaw_rad = observation.yaw_valid ? wrap_yaw(observation.yaw_rad) : 0.0;
 }
 
 void ObjectTracker::correct(
@@ -138,16 +126,6 @@ void ObjectTracker::correct(
     track.covariance = residual * track.covariance * residual.transpose() +
         variance * gain * gain.transpose();
 
-    if (observation.yaw_valid) {
-        const double elapsed_s = timestamp_s - track.last_yaw_update_s;
-        const double weight = 1.0 - std::exp(-elapsed_s / options_.yaw_smoothing_time_s);
-        // 直接平均会在正负 45 度边界发生跳变，先求 90 度周期的角差。
-        track.yaw_rad = track.yaw_valid ? wrap_yaw(
-            track.yaw_rad + weight * wrap_yaw(observation.yaw_rad - track.yaw_rad)) :
-            wrap_yaw(observation.yaw_rad);
-        track.yaw_valid = true;
-        track.last_yaw_update_s = timestamp_s;
-    }
     track.last_position_update_s = timestamp_s;
 }
 
@@ -264,8 +242,6 @@ std::vector<TrackedObject> ObjectTracker::update(
         if (observation.position_valid) {
             filtered.center_m = track.state.head<3>();
         }
-        filtered.yaw_valid = observation.position_valid && observation.yaw_valid;
-        filtered.yaw_rad = filtered.yaw_valid ? track.yaw_rad : 0.0;
         results.push_back({track.id, filtered});
     }
     previous_timestamp_s_ = timestamp_s;

@@ -31,10 +31,8 @@ void draw_object(cv::Mat& image, const DisplayObject& object)
         lines.push_back(cv::format(
             "xyz=(%.3f, %.3f, %.3f) m",
             object.center_m.x, object.center_m.y, object.center_m.z));
-        lines.push_back(object.yaw_valid ?
-            cv::format("yaw=%.3f rad", object.yaw_rad) : "yaw unavailable");
     } else {
-        lines.emplace_back("pose unavailable");
+        lines.emplace_back("depth unavailable");
     }
     cv::rectangle(image, object.bbox, color, 2, cv::LINE_AA);
     const int left = std::clamp(static_cast<int>(object.bbox.x), 0, image.cols - 1);

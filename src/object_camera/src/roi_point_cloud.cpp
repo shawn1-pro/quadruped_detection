@@ -131,7 +131,7 @@ std::vector<int> map_visible_points(
         const int column = static_cast<int>(std::floor(pixel.x + 0.5F));
         const int row = static_cast<int>(std::floor(pixel.y + 0.5F));
         const auto destination = static_cast<std::size_t>(row) * width + column;
-        // 同一 RGB 像素只保留最近表面，避免把被遮住的背景加入方块 ROI。
+        // 同一 RGB 像素只保留最近表面，避免加入被遮住的背景。
         if (color_points[index].z < nearest_depth[destination]) {
             nearest_depth[destination] = color_points[index].z;
             indices[destination] = static_cast<int>(index);
@@ -142,13 +142,13 @@ std::vector<int> map_visible_points(
 
 }
 
-std::vector<object_pose::PointCloud> RoiPointCloud::extract(
+std::vector<std::optional<cv::Point3d>> RoiPointCloud::estimate_centers(
     const CameraFrame& frame,
     const std::vector<object_detector::Detection>& detections) const
 {
-    std::vector<object_pose::PointCloud> clouds(detections.size());
+    std::vector<std::optional<cv::Point3d>> centers(detections.size());
     if (detections.empty()) {
-        return clouds;
+        return centers;
     }
     validate_calibration(frame);
     if (frame.depth->encoding != sensor_msgs::image_encodings::TYPE_16UC1 &&
@@ -164,26 +164,36 @@ std::vector<object_pose::PointCloud> RoiPointCloud::extract(
     const int height = static_cast<int>(frame.color->height);
     for (std::size_t index = 0; index < detections.size(); ++index) {
         const auto& box = detections[index].bbox;
-        const int left = std::clamp(static_cast<int>(std::floor(box.x)), 0, width);
-        const int top = std::clamp(static_cast<int>(std::floor(box.y)), 0, height);
+        const double center_x = box.x + 0.5 * box.width;
+        const double center_y = box.y + 0.5 * box.height;
+        const double half_width = 0.05 * box.width;
+        const double half_height = 0.05 * box.height;
+        // 像素边界向外取整；比例来自原检测框，不随深度空洞改变。
+        const int left = std::clamp(
+            static_cast<int>(std::floor(center_x - half_width)), 0, width);
+        const int top = std::clamp(
+            static_cast<int>(std::floor(center_y - half_height)), 0, height);
         const int right = std::clamp(
-            static_cast<int>(std::ceil(box.x + box.width)), 0, width);
+            static_cast<int>(std::ceil(center_x + half_width)), 0, width);
         const int bottom = std::clamp(
-            static_cast<int>(std::ceil(box.y + box.height)), 0, height);
-        auto& cloud = clouds[index];
-        cloud.reserve(static_cast<std::size_t>(right - left) * (bottom - top));
-        // 面边界决定几何中心，因此保留完整检测框，不做中心裁剪。
+            static_cast<int>(std::ceil(center_y + half_height)), 0, height);
+        cv::Point3d sum(0.0, 0.0, 0.0);
+        std::size_t valid_points = 0;
         for (int row = top; row < bottom; ++row) {
             for (int column = left; column < right; ++column) {
                 const int point_index = indices[static_cast<std::size_t>(row) * width + column];
                 if (point_index >= 0) {
                     const auto& point = depth_points[static_cast<std::size_t>(point_index)];
-                    cloud.emplace_back(point.x, point.y, point.z);
+                    sum += cv::Point3d(point.x, point.y, point.z);
+                    ++valid_points;
                 }
             }
         }
+        if (valid_points != 0) {
+            centers[index] = sum * (1.0 / static_cast<double>(valid_points));
+        }
     }
-    return clouds;
+    return centers;
 }
 
 }

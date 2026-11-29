@@ -17,9 +17,7 @@ struct DisplayObject
     cv::Rect2f bbox;
     std::optional<std::uint32_t> track_id;
     cv::Point3d center_m;
-    double yaw_rad{0.0};
     bool position_valid{false};
-    bool yaw_valid{false};
 };
 
 struct FrameStatistics
