@@ -16,8 +16,11 @@ SDK 头文件和动态库应来自同一版本。
 colcon build --packages-select object_detector --cmake-args \
   -DONNXRUNTIME_ROOT="$ONNXRUNTIME_ROOT"
 source install/setup.bash
-export LD_LIBRARY_PATH="$ONNXRUNTIME_ROOT/lib:${LD_LIBRARY_PATH:-}"
 ```
+
+安装库保留构建时 SDK 动态库目录的运行时搜索路径。
+部署时需保留该 SDK 目录；SDK 迁移后应重新指定 `ONNXRUNTIME_ROOT` 构建。
+此设置不代替 CUDA、cuDNN 和显卡驱动的运行依赖。
 
 使用库的包应查找 `object_detector`，链接 `object_detector::object_detector`。
 接口头文件为 `object_detector/yolo_detector.hpp`。

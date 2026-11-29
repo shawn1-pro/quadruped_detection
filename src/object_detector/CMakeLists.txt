@@ -76,6 +76,17 @@ target_link_libraries(
     opencv_imgproc
     "${ONNXRUNTIME_LIBRARY}"
 )
+get_filename_component(
+  ONNXRUNTIME_LIBRARY_DIR
+  "${ONNXRUNTIME_LIBRARY}"
+  DIRECTORY
+)
+set_target_properties(
+  object_detector
+  PROPERTIES
+    INSTALL_RPATH
+      "${ONNXRUNTIME_LIBRARY_DIR}"
+)
 
 install(
   TARGETS

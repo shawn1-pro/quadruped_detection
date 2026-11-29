@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>object_bringup</name>
+  <version>0.1.0</version>
+  <description>提供物品识别的普通启动入口和窗口调试入口。</description>
+  <maintainer email="gys@localhost.localdomain">gys</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>object_camera</exec_depend>
+  <exec_depend>object_detector</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

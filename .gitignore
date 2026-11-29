@@ -1,5 +1,5 @@
 /install
 /build
 /log
-/model
+/src/object_detector/model/best.onnx
 /.vscode

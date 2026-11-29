@@ -13,6 +13,7 @@ add_library(
   SHARED
     src/cube_pose_estimator.cpp
     src/plane_fitting.cpp
+    src/object_tracker.cpp
 )
 target_compile_features(
   object_pose
